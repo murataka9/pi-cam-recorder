@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>メダカ水槽カメラ</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>メダカ水槽カメラ</h1>
+  </header>
+
+  <main>
+    <section class="stream-section">
+      <div class="stream-wrapper">
+        <img id="stream" src="/stream" alt="ライブ映像">
+      </div>
+
+      <div class="controls">
+        <button id="btn-photo" class="btn btn-photo" onclick="capturePhoto()">
+          写真を撮る
+        </button>
+        <div class="gif-controls">
+          <select id="gif-duration">
+            <option value="2">2秒</option>
+            <option value="3" selected>3秒</option>
+            <option value="5">5秒</option>
+            <option value="10">10秒</option>
+          </select>
+          <button id="btn-gif" class="btn btn-gif" onclick="captureGif()">
+            GIFを作る
+          </button>
+        </div>
+      </div>
+
+      <div id="capture-status" class="status hidden"></div>
+    </section>
+
+    <section class="schedule-section">
+      <h2>自動GIF</h2>
+      <div class="schedule-controls">
+        <label class="toggle">
+          <input type="checkbox" id="schedule-enabled" onchange="updateSchedule()">
+          <span>定期キャプチャ</span>
+        </label>
+        <div class="schedule-interval">
+          <input type="number" id="schedule-hours" min="1" max="24" value="1">
+          <span>時間おき</span>
+          <button class="btn btn-small" onclick="updateSchedule()">設定</button>
+        </div>
+        <div id="schedule-next" class="schedule-next"></div>
+      </div>
+    </section>
+
+    <section class="gallery-section">
+      <h2>
+        キャプチャ一覧
+        <button class="btn btn-small btn-refresh" onclick="loadGallery()">更新</button>
+      </h2>
+      <div id="gallery" class="gallery"></div>
+    </section>
+  </main>
+
+  <div id="modal" class="modal hidden" onclick="closeModal()">
+    <div class="modal-content" onclick="event.stopPropagation()">
+      <button class="modal-close" onclick="closeModal()">✕</button>
+      <img id="modal-img" src="" alt="">
+    </div>
+  </div>
+
+  <script>
+    async function capturePhoto() {
+      setStatus('撮影中...', 'loading');
+      setBusy(true);
+      try {
+        const res = await fetch('/capture/photo', { method: 'POST' });
+        const data = await res.json();
+        if (data.error) throw new Error(data.error);
+        setStatus(`写真を保存しました: ${data.filename}`, 'success');
+        loadGallery();
+      } catch (e) {
+        setStatus(`エラー: ${e.message}`, 'error');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function captureGif() {
+      const duration = document.getElementById('gif-duration').value;
+      setStatus(`GIF撮影中... (${duration}秒)`, 'loading');
+      setBusy(true);
+      try {
+        const res = await fetch('/capture/gif', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ duration: parseInt(duration) }),
+        });
+        const data = await res.json();
+        if (data.error) throw new Error(data.error);
+        setStatus(`GIFを保存しました: ${data.filename}`, 'success');
+        loadGallery();
+      } catch (e) {
+        setStatus(`エラー: ${e.message}`, 'error');
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    function setStatus(msg, type) {
+      const el = document.getElementById('capture-status');
+      el.textContent = msg;
+      el.className = `status ${type}`;
+      if (type !== 'loading') {
+        setTimeout(() => el.classList.add('hidden'), 4000);
+      }
+    }
+
+    function setBusy(busy) {
+      document.getElementById('btn-photo').disabled = busy;
+      document.getElementById('btn-gif').disabled = busy;
+    }
+
+    async function loadGallery() {
+      const gallery = document.getElementById('gallery');
+      try {
+        const res = await fetch('/media');
+        const files = await res.json();
+        if (files.length === 0) {
+          gallery.innerHTML = '<p class="empty">まだキャプチャがありません</p>';
+          return;
+        }
+        gallery.innerHTML = files.map(f => `
+          <div class="gallery-item" data-type="${f.type}">
+            <div class="gallery-thumb" onclick="openModal('${f.url}', '${f.type}')">
+              ${f.type === 'gif'
+                ? `<img src="${f.url}" alt="${f.filename}" loading="lazy">`
+                : `<img src="${f.url}" alt="${f.filename}" loading="lazy">`}
+              <span class="badge">${f.type.toUpperCase()}</span>
+            </div>
+            <div class="gallery-info">
+              <span class="gallery-date">${f.created}</span>
+              <button class="btn-delete" onclick="deleteMedia('${f.filename}', this)" title="削除">✕</button>
+            </div>
+          </div>
+        `).join('');
+      } catch (e) {
+        gallery.innerHTML = '<p class="empty error">読み込みエラー</p>';
+      }
+    }
+
+    async function deleteMedia(filename, btn) {
+      if (!confirm(`${filename} を削除しますか？`)) return;
+      btn.closest('.gallery-item').style.opacity = '0.4';
+      try {
+        await fetch(`/media/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+        loadGallery();
+      } catch (e) {
+        alert('削除に失敗しました');
+        btn.closest('.gallery-item').style.opacity = '1';
+      }
+    }
+
+    function openModal(url, type) {
+      document.getElementById('modal-img').src = url;
+      document.getElementById('modal').classList.remove('hidden');
+    }
+
+    function closeModal() {
+      document.getElementById('modal').classList.add('hidden');
+      document.getElementById('modal-img').src = '';
+    }
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') closeModal();
+    });
+
+    async function loadSchedule() {
+      try {
+        const res = await fetch('/schedule');
+        const data = await res.json();
+        document.getElementById('schedule-enabled').checked = data.enabled;
+        document.getElementById('schedule-hours').value = data.interval_hours;
+        document.getElementById('schedule-next').textContent =
+          data.next_run ? `次回: ${data.next_run}` : '';
+      } catch (e) { /* ignore */ }
+    }
+
+    async function updateSchedule() {
+      const enabled = document.getElementById('schedule-enabled').checked;
+      const hours = parseInt(document.getElementById('schedule-hours').value);
+      try {
+        const res = await fetch('/schedule', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled, interval_hours: hours }),
+        });
+        const data = await res.json();
+        document.getElementById('schedule-next').textContent =
+          data.next_run ? `次回: ${data.next_run}` : '停止中';
+      } catch (e) { /* ignore */ }
+    }
+
+    // Init
+    loadGallery();
+    loadSchedule();
+    // Refresh gallery every 60s
+    setInterval(loadGallery, 60000);
+  </script>
+</body>
+</html>
