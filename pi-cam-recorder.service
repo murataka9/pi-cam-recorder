@@ -1,0 +1,16 @@
+[Unit]
+Description=Pi Camera Recorder
+After=network.target
+
+[Service]
+WorkingDirectory=%h/pi-cam-recorder
+ExecStart=%h/pi-cam-recorder/.venv/bin/gunicorn \
+    --workers 1 \
+    --threads 4 \
+    --bind 0.0.0.0:5000 \
+    app:app
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
