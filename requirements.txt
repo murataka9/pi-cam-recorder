@@ -1,3 +1,10 @@
+# Raspberry Pi (armv7l) では apt でインストールしてください:
+#   sudo apt install python3-flask python3-opencv python3-pil python3-apscheduler
+#   python3 -m venv --system-site-packages .venv
+#
+# または install.sh を実行してください。
+#
+# 以下は x86_64 環境向けの pip 用依存関係です:
 flask>=3.0
 opencv-python-headless>=4.9
 Pillow>=10.0
