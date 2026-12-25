@@ -1,5 +1,5 @@
 # Raspberry Pi (armv7l) では apt でインストールしてください:
-#   sudo apt install python3-flask python3-opencv python3-pil python3-apscheduler
+#   sudo apt install python3-flask python3-opencv python3-pil python3-apscheduler smbclient
 #   python3 -m venv --system-site-packages .venv
 #
 # または install.sh を実行してください。

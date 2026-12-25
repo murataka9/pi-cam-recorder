@@ -10,7 +10,8 @@ sudo apt install -y \
     python3-flask \
     python3-opencv \
     python3-pil \
-    python3-apscheduler
+    python3-apscheduler \
+    smbclient
 
 echo ""
 echo "=== Creating venv with system site-packages ==="

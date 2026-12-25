@@ -4,6 +4,7 @@ After=network.target
 
 [Service]
 WorkingDirectory=%h/pi-cam-recorder
+EnvironmentFile=-%h/pi-cam-recorder/nas.env
 ExecStart=%h/pi-cam-recorder/.venv/bin/gunicorn \
     --workers 1 \
     --threads 4 \

@@ -1,5 +1,8 @@
 import cv2
 import os
+import queue
+import subprocess
+import tempfile
 import time
 import threading
 from datetime import datetime
@@ -54,6 +57,128 @@ class CameraStream:
 cam = CameraStream()
 cam.start()
 
+# --- NAS upload ---
+# Captures are copied to an SMB share with `smbclient`. Settings come from
+# the environment (see nas.env.example); uploads are off when unset.
+
+NAS_HOST = os.environ.get('NAS_HOST', '')
+NAS_SHARE = os.environ.get('NAS_SHARE', '')
+NAS_DIR = os.environ.get('NAS_DIR', '').strip('/')
+NAS_USER = os.environ.get('NAS_USER', '')
+NAS_PASSWORD = os.environ.get('NAS_PASSWORD', '')
+NAS_DOMAIN = os.environ.get('NAS_DOMAIN', '')
+NAS_ENABLED = bool(NAS_HOST and NAS_SHARE and NAS_USER)
+NAS_RESCAN_SECONDS = 600
+UPLOADED_LIST = os.path.join(MEDIA_DIR, '.nas_uploaded')
+
+
+class NasUploader:
+    def __init__(self):
+        self.queue = queue.Queue()
+        self.lock = threading.Lock()
+        self.uploaded = set()
+        self.queued = set()
+        self.dir_ready = False
+        self.last_error = None
+        self.last_upload = None
+        if os.path.exists(UPLOADED_LIST):
+            with open(UPLOADED_LIST) as f:
+                self.uploaded = {line.strip() for line in f if line.strip()}
+
+    def start(self):
+        threading.Thread(target=self._work, daemon=True).start()
+        threading.Thread(target=self._rescan, daemon=True).start()
+
+    def enqueue(self, filename):
+        if not NAS_ENABLED:
+            return
+        with self.lock:
+            if filename in self.uploaded or filename in self.queued:
+                return
+            self.queued.add(filename)
+        self.queue.put(filename)
+
+    def _rescan(self):
+        # Picks up scheduled captures and retries anything that failed.
+        while True:
+            for f in sorted(os.listdir(MEDIA_DIR)):
+                if f.endswith(('.jpg', '.gif')):
+                    self.enqueue(f)
+            time.sleep(NAS_RESCAN_SECONDS)
+
+    def _smbclient(self, command, directory=None):
+        with tempfile.NamedTemporaryFile('w', suffix='.auth') as auth:
+            auth.write(f'username = {NAS_USER}\npassword = {NAS_PASSWORD}\n')
+            if NAS_DOMAIN:
+                auth.write(f'domain = {NAS_DOMAIN}\n')
+            auth.flush()
+            cmd = ['smbclient', f'//{NAS_HOST}/{NAS_SHARE}', '-A', auth.name]
+            if directory:
+                cmd += ['-D', directory]
+            cmd += ['-c', command]
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            except FileNotFoundError:
+                return 'smbclient is not installed'
+            except subprocess.TimeoutExpired:
+                return 'smbclient timed out'
+        out = (res.stdout + res.stderr).strip()
+        if res.returncode != 0 or 'NT_STATUS' in out:
+            return out.splitlines()[-1] if out else f'smbclient exited {res.returncode}'
+        return None
+
+    def _ensure_dir(self):
+        if self.dir_ready or not NAS_DIR:
+            return
+        path = ''
+        for part in NAS_DIR.split('/'):
+            path = f'{path}/{part}' if path else part
+            self._smbclient(f'mkdir "{path}"')  # fails harmlessly if it exists
+        self.dir_ready = True
+
+    def _upload(self, filename):
+        filepath = os.path.join(MEDIA_DIR, filename)
+        if not os.path.exists(filepath):
+            return None
+        self._ensure_dir()
+        return self._smbclient(f'put "{filepath}" "{filename}"', NAS_DIR or None)
+
+    def _work(self):
+        while True:
+            filename = self.queue.get()
+            err = self._upload(filename)
+            with self.lock:
+                self.queued.discard(filename)
+                if err:
+                    self.last_error = err
+                    self.dir_ready = False
+                else:
+                    self.last_error = None
+                    self.uploaded.add(filename)
+                    self.last_upload = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                    with open(UPLOADED_LIST, 'a') as f:
+                        f.write(filename + '\n')
+            if err:
+                app.logger.warning('NAS upload failed for %s: %s', filename, err)
+            else:
+                app.logger.info('NAS upload ok: %s', filename)
+
+    def status(self):
+        with self.lock:
+            return {
+                'enabled': NAS_ENABLED,
+                'target': f'//{NAS_HOST}/{NAS_SHARE}/{NAS_DIR}' if NAS_ENABLED else None,
+                'uploaded': len(self.uploaded),
+                'pending': len(self.queued),
+                'last_upload': self.last_upload,
+                'last_error': self.last_error,
+            }
+
+
+nas = NasUploader()
+if NAS_ENABLED:
+    nas.start()
+
 # --- Capture helpers ---
 
 def save_photo():
@@ -63,6 +188,7 @@ def save_photo():
     filename = datetime.now().strftime('photo_%Y%m%d_%H%M%S.jpg')
     filepath = os.path.join(MEDIA_DIR, filename)
     cv2.imwrite(filepath, frame)
+    nas.enqueue(filename)
     return filename, None
 
 
@@ -95,6 +221,7 @@ def save_gif(duration=3, fps=8):
         optimize=False,
     )
     app.logger.info('GIF saved: %s', filename)
+    nas.enqueue(filename)
     return filename, None
 
 
@@ -152,8 +279,14 @@ def list_media():
             'type': 'gif' if f.endswith('.gif') else 'photo',
             'created': datetime.fromtimestamp(stat.st_mtime).strftime('%Y-%m-%d %H:%M:%S'),
             'size': stat.st_size,
+            'on_nas': f in nas.uploaded,
         })
     return jsonify(files)
+
+
+@app.route('/nas')
+def nas_status():
+    return jsonify(nas.status())
 
 
 @app.route('/media/<filename>', methods=['DELETE'])

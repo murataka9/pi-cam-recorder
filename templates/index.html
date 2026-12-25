@@ -2,25 +2,62 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
   <title>メダカ水槽カメラ</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+  <div class="ocean" id="ocean" aria-hidden="true">
+    <div class="caustics"></div>
+    <div class="caustics slow"></div>
+    <div class="rays"></div>
+  </div>
+
   <header>
     <h1>メダカ水槽カメラ</h1>
+    <div class="header-meta">
+      <span id="live-pill" class="pill live"><span class="dot"></span>LIVE</span>
+      <span id="nas-pill" class="pill off hidden"><span class="dot"></span><span id="nas-text">NAS</span></span>
+      <button class="menu-button" onclick="openMenu()" aria-label="メニューを開く">
+        <span></span><span></span><span></span>
+      </button>
+    </div>
   </header>
 
-  <main>
-    <section class="stream-section">
+  <main class="stage">
+    <div class="tank-glow" aria-hidden="true"></div>
+    <div class="tank">
       <div class="stream-wrapper">
-        <img id="stream" src="/stream" alt="ライブ映像">
+        <img id="stream" src="/stream" alt="ライブ映像" onerror="streamOffline()">
+        <div id="stream-offline" class="stream-offline hidden">映像を受信できません</div>
+        <div class="glass" aria-hidden="true">
+          <div class="glass-room"></div>
+          <div class="glass-streak"></div>
+          <div class="glass-edge"></div>
+        </div>
+        <div id="flash" class="flash" aria-hidden="true"></div>
       </div>
+    </div>
+  </main>
 
-      <div class="controls">
-        <button id="btn-photo" class="btn btn-photo" onclick="capturePhoto()">
-          写真を撮る
-        </button>
+  <footer class="dock">
+    <div id="capture-status" class="status hidden"></div>
+    <button id="btn-photo" class="shutter" onclick="capturePhoto()" aria-label="写真を撮る" title="写真を撮る">
+      <span class="shutter-core"></span>
+    </button>
+  </footer>
+
+  <div id="menu-backdrop" class="menu-backdrop hidden" onclick="closeMenu()"></div>
+  <aside id="menu" class="menu" aria-hidden="true">
+    <div class="menu-head">
+      <span class="menu-title">MENU</span>
+      <button class="icon-button" onclick="closeMenu()" aria-label="メニューを閉じる">✕</button>
+    </div>
+
+    <div class="menu-body">
+      <section class="panel">
+        <h2>GIF撮影</h2>
         <div class="gif-controls">
           <select id="gif-duration">
             <option value="2">2秒</option>
@@ -32,35 +69,38 @@
             GIFを作る
           </button>
         </div>
-      </div>
+      </section>
 
-      <div id="capture-status" class="status hidden"></div>
-    </section>
-
-    <section class="schedule-section">
-      <h2>自動GIF</h2>
-      <div class="schedule-controls">
-        <label class="toggle">
-          <input type="checkbox" id="schedule-enabled" onchange="updateSchedule()">
-          <span>定期キャプチャ</span>
-        </label>
-        <div class="schedule-interval">
-          <input type="number" id="schedule-hours" min="1" max="24" value="1">
-          <span>時間おき</span>
-          <button class="btn btn-small" onclick="updateSchedule()">設定</button>
+      <section class="panel">
+        <h2>自動GIF</h2>
+        <div class="schedule-controls">
+          <label class="toggle">
+            <input type="checkbox" id="schedule-enabled" onchange="updateSchedule()">
+            <span>定期キャプチャ</span>
+          </label>
+          <div class="schedule-interval">
+            <input type="number" id="schedule-hours" min="1" max="24" value="1">
+            <span>時間おき</span>
+            <button class="btn btn-small" onclick="updateSchedule()">設定</button>
+          </div>
+          <div id="schedule-next" class="schedule-next"></div>
         </div>
-        <div id="schedule-next" class="schedule-next"></div>
-      </div>
-    </section>
+      </section>
 
-    <section class="gallery-section">
-      <h2>
-        キャプチャ一覧
-        <button class="btn btn-small btn-refresh" onclick="loadGallery()">更新</button>
-      </h2>
-      <div id="gallery" class="gallery"></div>
-    </section>
-  </main>
+      <section id="nas-panel" class="panel hidden">
+        <h2>NAS保存</h2>
+        <div id="nas-detail" class="nas-detail"></div>
+      </section>
+
+      <section class="panel panel-gallery">
+        <h2>
+          キャプチャ一覧
+          <button class="btn btn-small btn-refresh" onclick="loadGallery()">更新</button>
+        </h2>
+        <div id="gallery" class="gallery"></div>
+      </section>
+    </div>
+  </aside>
 
   <div id="modal" class="modal hidden" onclick="closeModal()">
     <div class="modal-content" onclick="event.stopPropagation()">
@@ -73,12 +113,13 @@
     async function capturePhoto() {
       setStatus('撮影中...', 'loading');
       setBusy(true);
+      flash();
       try {
         const res = await fetch('/capture/photo', { method: 'POST' });
         const data = await res.json();
         if (data.error) throw new Error(data.error);
         setStatus(`写真を保存しました: ${data.filename}`, 'success');
-        loadGallery();
+        if (menuIsOpen()) loadGallery();
       } catch (e) {
         setStatus(`エラー: ${e.message}`, 'error');
       } finally {
@@ -88,6 +129,7 @@
 
     async function captureGif() {
       const duration = document.getElementById('gif-duration').value;
+      closeMenu();
       setStatus(`GIF撮影中... (${duration}秒)`, 'loading');
       setBusy(true);
       try {
@@ -99,7 +141,7 @@
         const data = await res.json();
         if (data.error) throw new Error(data.error);
         setStatus(`GIFを保存しました: ${data.filename}`, 'success');
-        loadGallery();
+        if (menuIsOpen()) loadGallery();
       } catch (e) {
         setStatus(`エラー: ${e.message}`, 'error');
       } finally {
@@ -107,18 +149,47 @@
       }
     }
 
+    let statusTimer = null;
+
     function setStatus(msg, type) {
       const el = document.getElementById('capture-status');
       el.textContent = msg;
       el.className = `status ${type}`;
+      clearTimeout(statusTimer);
       if (type !== 'loading') {
-        setTimeout(() => el.classList.add('hidden'), 4000);
+        statusTimer = setTimeout(() => el.classList.add('hidden'), 4000);
       }
     }
 
     function setBusy(busy) {
       document.getElementById('btn-photo').disabled = busy;
       document.getElementById('btn-gif').disabled = busy;
+    }
+
+    function flash() {
+      const el = document.getElementById('flash');
+      el.classList.remove('on');
+      void el.offsetWidth;  // restart the animation
+      el.classList.add('on');
+    }
+
+    function openMenu() {
+      document.getElementById('menu').classList.add('open');
+      document.getElementById('menu').setAttribute('aria-hidden', 'false');
+      document.getElementById('menu-backdrop').classList.remove('hidden');
+      loadGallery();
+      loadSchedule();
+      loadNas();
+    }
+
+    function closeMenu() {
+      document.getElementById('menu').classList.remove('open');
+      document.getElementById('menu').setAttribute('aria-hidden', 'true');
+      document.getElementById('menu-backdrop').classList.add('hidden');
+    }
+
+    function menuIsOpen() {
+      return document.getElementById('menu').classList.contains('open');
     }
 
     async function loadGallery() {
@@ -133,10 +204,9 @@
         gallery.innerHTML = files.map(f => `
           <div class="gallery-item" data-type="${f.type}">
             <div class="gallery-thumb" onclick="openModal('${f.url}', '${f.type}')">
-              ${f.type === 'gif'
-                ? `<img src="${f.url}" alt="${f.filename}" loading="lazy">`
-                : `<img src="${f.url}" alt="${f.filename}" loading="lazy">`}
+              <img src="${f.url}" alt="${f.filename}" loading="lazy">
               <span class="badge">${f.type.toUpperCase()}</span>
+              ${f.on_nas ? '<span class="badge badge-nas" title="NASに保存済み">NAS</span>' : ''}
             </div>
             <div class="gallery-info">
               <span class="gallery-date">${f.created}</span>
@@ -171,8 +241,14 @@
       document.getElementById('modal-img').src = '';
     }
 
+    function modalIsOpen() {
+      return !document.getElementById('modal').classList.contains('hidden');
+    }
+
     document.addEventListener('keydown', e => {
-      if (e.key === 'Escape') closeModal();
+      if (e.key !== 'Escape') return;
+      if (modalIsOpen()) closeModal();
+      else closeMenu();
     });
 
     async function loadSchedule() {
@@ -201,11 +277,66 @@
       } catch (e) { /* ignore */ }
     }
 
+    function streamOffline() {
+      document.getElementById('stream-offline').classList.remove('hidden');
+      const pill = document.getElementById('live-pill');
+      pill.className = 'pill warn';
+      pill.lastChild.textContent = 'OFFLINE';
+    }
+
+    async function loadNas() {
+      try {
+        const res = await fetch('/nas');
+        const data = await res.json();
+        if (!data.enabled) return;
+        const pill = document.getElementById('nas-pill');
+        const text = document.getElementById('nas-text');
+        const lines = [`保存先: ${data.target}`, `保存済み: ${data.uploaded} 件`];
+        if (data.pending > 0) lines.push(`送信待ち: ${data.pending} 件`);
+        if (data.last_upload) lines.push(`最終保存: ${data.last_upload}`);
+        if (data.last_error) {
+          pill.className = 'pill warn';
+          text.textContent = 'NAS エラー';
+          lines.push(`エラー: ${data.last_error}`);
+        } else if (data.pending > 0) {
+          pill.className = 'pill ok';
+          text.textContent = `NAS 送信中 ${data.pending}`;
+        } else {
+          pill.className = 'pill ok';
+          text.textContent = 'NAS';
+        }
+        document.getElementById('nas-panel').classList.remove('hidden');
+        const detail = document.getElementById('nas-detail');
+        detail.textContent = '';
+        lines.forEach(l => {
+          const div = document.createElement('div');
+          div.textContent = l;
+          detail.appendChild(div);
+        });
+      } catch (e) { /* ignore */ }
+    }
+
+    function makeBubbles() {
+      const ocean = document.getElementById('ocean');
+      for (let i = 0; i < 14; i++) {
+        const b = document.createElement('span');
+        const size = 4 + Math.random() * 14;
+        b.className = 'bubble';
+        b.style.width = b.style.height = `${size}px`;
+        b.style.left = `${Math.random() * 100}%`;
+        b.style.animationDuration = `${14 + Math.random() * 20}s`;
+        b.style.animationDelay = `${-Math.random() * 34}s`;
+        b.style.setProperty('--sway', `${-24 + Math.random() * 48}px`);
+        ocean.appendChild(b);
+      }
+    }
+
     // Init
-    loadGallery();
-    loadSchedule();
-    // Refresh gallery every 60s
-    setInterval(loadGallery, 60000);
+    makeBubbles();
+    loadNas();
+    setInterval(loadNas, 15000);
+    // Refresh gallery every 60s while the menu is showing it
+    setInterval(() => { if (menuIsOpen()) loadGallery(); }, 60000);
   </script>
 </body>
 </html>
